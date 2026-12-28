@@ -330,6 +330,51 @@ class Sweeping(Base):
         self.assertFalse((cs.folder_of(demo.MAIL) / 'brief.md').exists())
         self.assertIn('0 done, 0 failed', self.run_cli('sweep')[1])
 
+    def test_upgrade_is_opt_in_and_dry_run_calls_no_model(self):
+        """Red = a plain brief costs money by default, cannot be upgraded, or is upgraded twice."""
+        self.assertIn('4 done, 0 failed', self.run_cli('sweep')[1])
+        self.assertIn('0 planned, 0 failed', self.run_cli('sweep', '--upgrade', '--dry-run')[1])
+        os.environ['COLDSESS_LLM_CMD'] = 'fake-model-command'
+        with mock.patch.object(cs, 'summarize', return_value='## Goal\nSynthetic model brief') as model:
+            self.assertIn('0 done, 0 failed', self.run_cli('sweep')[1])
+            self.assertIn('0 done, 0 failed', self.run_cli('sweep', '--upgrade', '--no-llm')[1])
+            code, plan, _ = self.run_cli('sweep', '--upgrade', '--dry-run')
+            self.assertEqual(code, 0)
+            self.assertEqual(plan.count('would upgrade'), 4)
+            self.assertIn('4 planned, 0 failed', plan)
+            model.assert_not_called()
+            self.assertIn('1 done, 0 failed', self.run_cli('sweep', '--upgrade', '--limit', '1')[1])
+            self.assertEqual(model.call_count, 1)
+            self.assertIn('3 done, 0 failed', self.run_cli('sweep', '--upgrade')[1])
+            self.assertEqual(model.call_count, 4)
+            self.assertIn('0 done, 0 failed', self.run_cli('sweep', '--upgrade')[1])
+            self.assertEqual(model.call_count, 4)
+        for sid in self.paths:
+            self.assertEqual(cs.load_json(cs.folder_of(sid) / 'meta.json')['by'], 'model')
+
+    def test_upgrade_needs_known_plain_metadata(self):
+        """Red = a missing or unreadable note causes a paid upgrade without knowing who wrote the brief."""
+        self.assertIn('4 done, 0 failed', self.run_cli('sweep')[1])
+        missing = cs.folder_of(demo.SHOP) / 'meta.json'
+        missing.unlink()
+        unreadable = cs.folder_of(demo.MAIL) / 'meta.json'
+        real_load = cs.load_json
+
+        def load(path):
+            if path == unreadable:
+                raise PermissionError('no access')
+            return real_load(path)
+
+        os.environ['COLDSESS_LLM_CMD'] = 'fake-model-command'
+        with mock.patch.object(cs, 'load_json', load), \
+                mock.patch.object(cs, 'summarize', return_value='Synthetic model brief') as model:
+            code, out, _ = self.run_cli('sweep', '--upgrade')
+            self.assertEqual(code, 1)
+            self.assertIn('2 done, 1 failed', out)
+            self.assertEqual(model.call_count, 2)
+        self.assertFalse(missing.exists())
+        self.assertEqual(cs.load_json(unreadable)['by'], 'plain')
+
     def test_shares_cover_everything_without_overlap(self):
         """Red = two machines do the same session, or nobody does it."""
         plans = [self.run_cli('sweep', '--dry-run', '--share', '%d/3' % i)[1] for i in (1, 2, 3)]

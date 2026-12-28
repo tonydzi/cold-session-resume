@@ -525,12 +525,13 @@ def remember_failure(path, mtime, tries, why):
         print('note:  cannot save %s, this session will be tried again: %s' % (path, exc), file=sys.stderr)
 
 
-def sweep(hours=24.0, limit=10, share='1/1', use_model=True, dry_run=False):
+def sweep(hours=24.0, limit=10, share='1/1', use_model=True, dry_run=False, upgrade=False):
     """Brief quiet sessions in portions, newest first. Several machines can split the work with --share."""
     match = re.fullmatch(r'(\d+)/(\d+)', share)
     if not match or not 1 <= int(match.group(1)) <= int(match.group(2)):
         raise ColdsessError('--share looks like 1/3: this is machine 1 of 3')
     mine, total = int(match.group(1)) - 1, int(match.group(2))
+    upgrade = bool(upgrade and use_model and os.environ.get('COLDSESS_LLM_CMD', '').strip())
     done = failed = 0
     for sess in sessions():
         if done + failed >= limit:
@@ -540,9 +541,12 @@ def sweep(hours=24.0, limit=10, share='1/1', use_model=True, dry_run=False):
             continue
         folder, code = folder_of(sess['sid']), code_of(sess['sid'])
         brief_path, failure = folder / 'brief.md', folder / 'failed.json'
-        if brief_path.is_file() and brief_path.stat().st_mtime >= sess['mtime']:
-            continue
         try:
+            upgrading = False
+            if brief_path.is_file() and brief_path.stat().st_mtime >= sess['mtime']:
+                if not upgrade or load_json(folder / 'meta.json').get('by') != 'plain':
+                    continue
+                upgrading = True
             old = load_json(failure)
         except OSError as exc:                      # an unreadable note must not stop the other sessions
             print('failed %s: %s' % (code, exc))
@@ -552,7 +556,7 @@ def sweep(hours=24.0, limit=10, share='1/1', use_model=True, dry_run=False):
         if tries >= 3:                              # one broken session must not eat every run
             continue
         if dry_run:
-            print('would brief %s  %s' % (code, sess['path']))
+            print('would %s %s  %s' % ('upgrade' if upgrading else 'brief', code, sess['path']))
             done += 1
             continue
         try:
@@ -863,6 +867,7 @@ def parser():
     p.add_argument('--share', default='1/1', help='1/3 = this is machine 1 of 3')
     p.add_argument('--no-llm', action='store_true')
     p.add_argument('--dry-run', action='store_true')
+    p.add_argument('--upgrade', action='store_true', help='redo current plain briefs with the configured model (may cost money)')
     sub.add_parser('index', help='update the search index')
     p = sub.add_parser('search', help='find old conversations')
     p.add_argument('query', nargs='+')
@@ -890,7 +895,7 @@ def main(argv=None):
         elif args.cmd == 'resume':
             return resume(resolve(args.session), args.agent, args.task, args.launch, args.force, not args.no_llm)
         elif args.cmd == 'sweep':
-            return sweep(args.hours, args.limit, args.share, not args.no_llm, args.dry_run)
+            return sweep(args.hours, args.limit, args.share, not args.no_llm, args.dry_run, args.upgrade)
         elif args.cmd == 'index':
             return index()
         elif args.cmd == 'search':

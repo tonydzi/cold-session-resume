@@ -36,13 +36,13 @@ The share is computed from the session id, so each session belongs to exactly on
 
 ## How it works
 
-- A session with a brief newer than its last record is skipped.
+- A session with a brief newer than its last record is skipped, except for a plain brief when `--upgrade` is enabled and a model is configured.
 - A session that fails three times is left alone until it changes. One broken session cannot block the rest.
 - The exit code is 1 when something failed, so your scheduler notices.
 
 ## Limits
 
 - If one machine is off, its share waits. Another machine does not take over.
-- A sweep without a model writes plain briefs, and a later sweep with a model does not redo them. Use `brief <session>` for those you care about.
+- A sweep without a model writes plain briefs, and a later sweep with a model does not redo them by default. Set `COLDSESS_LLM_CMD` and use `sweep --upgrade --dry-run` to preview which plain briefs would be redone, then `sweep --upgrade` to upgrade them. This may cost money, and respects the usual limits, shares and quiet time. `--no-llm` disables upgrades even if a model is configured. Use `brief <session>` to upgrade a single brief.
 
 **Undo.** Remove the cron line. `forget <session>` deletes one brief.
