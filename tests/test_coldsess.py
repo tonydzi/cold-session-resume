@@ -83,6 +83,30 @@ class Reading(Base):
         turns = cs.read(self.paths[demo.CODEX])['turns']
         self.assertEqual(turns[0], ('human', 'Write a script that copies my photos to the external disk every night.'))
 
+    def test_codex_patch_file_paths_reach_the_brief(self):
+        """Red = Codex edits never appear in the brief's file list."""
+        def call(kind, **fields):
+            self.append(demo.CODEX, {'type': 'response_item', 'payload': {'type': kind, **fields}})
+
+        call('custom_tool_call', name='apply_patch', input=(
+            '*** Begin Patch\n*** Add File: src/new.py\n+print("TOOL_NOISE")\n'
+            '*** Update File: src/old.py\n*** Move to: src/renamed file.py\n*** End Patch'))
+        call('function_call', name='apply_patch', arguments=json.dumps({'patch': (
+            '*** Begin Patch\n*** Delete File: src/deleted.py\n*** Update File: src/new.py\n*** End Patch')}))
+        call('function_call', name='apply_patch', arguments='{broken json')
+        call('function_call', name='apply_patch', arguments=json.dumps({'patch': None}))
+        call('custom_tool_call', name='apply_patch', input=[])
+        call('custom_tool_call_output', name='apply_patch', output='*** Add File: not-a-call.py')
+        call('custom_tool_call', name='another_tool', input='*** Add File: not-a-patch.py')
+        data = cs.read(self.paths[demo.CODEX])
+        self.assertEqual(data['files'], ['src/old.py', 'src/renamed file.py', 'src/deleted.py', 'src/new.py'])
+        code, brief, _ = self.run_cli('brief', demo.CODEX)
+        self.assertEqual(code, 0)
+        self.assertIn('## Files opened or changed', brief)
+        for path in data['files']:
+            self.assertIn('`%s`' % path, brief)
+        self.assertNotIn('TOOL_NOISE', brief)
+
     def test_words_after_a_slash_command_are_kept(self):
         """Red = '/fix the login test' leaves no trace of the request."""
         self.assertEqual(cs.human_words('<command-name>/fix</command-name><command-args>the login test</command-args>'), 'the login test')

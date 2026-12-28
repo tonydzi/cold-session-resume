@@ -187,6 +187,30 @@ def human_words(block):
     return '' if text.startswith(NOISE) else text
 
 
+def _codex_patch_paths(payload):
+    """Read file headers from Codex apply_patch calls, not from tool output or patch contents."""
+    if payload.get('name') != 'apply_patch':
+        return []
+    if payload.get('type') == 'custom_tool_call':
+        patch = payload.get('input')
+    elif payload.get('type') == 'function_call':
+        arguments = payload.get('arguments')
+        if not isinstance(arguments, str):
+            return []
+        try:
+            arguments = json.loads(arguments)
+        except ValueError:
+            return []
+        patch = arguments.get('patch') if isinstance(arguments, dict) else None
+    else:
+        return []
+    if not isinstance(patch, str):
+        return []
+    prefixes = ('*** Add File: ', '*** Update File: ', '*** Delete File: ', '*** Move to: ')
+    return [line.partition(': ')[2] for line in patch.splitlines()
+            if line.startswith(prefixes) and line.partition(': ')[2]]
+
+
 def read(path):
     """Parse one transcript into {'turns': [(role, text)], 'cwd', 'files', 'context', 'bad_lines'}.
 
@@ -217,6 +241,10 @@ def read(path):
                     elif payload.get('type') == 'token_count':
                         usage = (payload.get('info') or {}).get('last_token_usage') or {}
                         context = usage.get('input_tokens') or context
+                    elif kind == 'response_item':
+                        for file_path in _codex_patch_paths(payload):
+                            files.pop(file_path, None)                        # last touched goes last
+                            files[file_path] = True
                 elif kind in ('user', 'assistant') and isinstance(row.get('message'), dict):   # Claude Code
                     if row.get('isMeta') or row.get('isSidechain'):
                         continue
