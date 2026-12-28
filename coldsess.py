@@ -704,7 +704,7 @@ def fts_query(text):
 
 
 def _by_meaning(con, query, cutoff):
-    """[(sid, chunk id)] closest to the question first. Vectors have length 1, so the dot product is the cosine."""
+    """[(sid, chunk id, cosine)] closest to the question first. Vectors have length 1."""
     target, scored = embed([query], 'query')[0], []
     for sid, cid, blob in con.execute('SELECT c.sid, c.id, c.vec FROM chunk c JOIN sess s ON s.sid=c.sid '
                                       'WHERE c.vec IS NOT NULL AND s.mtime<=?', (cutoff,)):
@@ -714,14 +714,15 @@ def _by_meaning(con, query, cutoff):
             raise ColdsessError('vector length changed, delete index.db and index again')
         scored.append((sum(map(float.__mul__, vec, target)), sid, cid))
     scored.sort(reverse=True)
-    return [(sid, cid) for _, sid, cid in scored[:500]]
+    return [(sid, cid, score) for score, sid, cid in scored[:500]]
 
 
 def search(query, limit=5, older_than=0.0):
     """Best sessions for a question: (list of hits, warning or '').
 
     Word order and meaning order are merged by rank (reciprocal rank fusion), because a BM25 score
-    and a cosine cannot be added. Each session appears once, with its best row.
+    and a cosine cannot be added. Each session appears once, with its best row. Hits found by
+    meaning also carry the cosine of the best semantic row for that session.
     """
     if not (home() / 'index.db').is_file():
         raise ColdsessError('no index yet, run: coldsess.py index')
@@ -732,7 +733,7 @@ def search(query, limit=5, older_than=0.0):
         words = fts_query(query)
         if words:
             lanes.append(('words', con.execute(
-                'SELECT c.sid, c.id FROM fts JOIN chunk c ON c.id=fts.rowid JOIN sess s ON s.sid=c.sid '
+                'SELECT c.sid, c.id, NULL FROM fts JOIN chunk c ON c.id=fts.rowid JOIN sess s ON s.sid=c.sid '
                 'WHERE fts MATCH ? AND s.mtime<=? ORDER BY bm25(fts) LIMIT 500', (words, cutoff)).fetchall()))
         if os.environ.get('COLDSESS_EMBED_CMD', '').strip():
             stored = con.execute("SELECT value FROM meta WHERE key='embed_cmd'").fetchone()
@@ -749,18 +750,22 @@ def search(query, limit=5, older_than=0.0):
         merged = {}
         for name, rows in lanes:
             seen = {}
-            for sid, cid in rows:                            # first row of a session is its best one
-                seen.setdefault(sid, cid)
-            for rank, (sid, cid) in enumerate(seen.items(), 1):
+            for sid, cid, cosine in rows:                    # first row of a session is its best one
+                seen.setdefault(sid, (cid, cosine))
+            for rank, (sid, (cid, cosine)) in enumerate(seen.items(), 1):
                 item = merged.setdefault(sid, {'score': 0.0, 'cid': cid, 'how': []})
                 item['score'] += 1 / (60 + rank)
                 item['how'].append(name)
+                if name == 'meaning':
+                    item['cosine'] = cosine
         out = []
         for sid, item in sorted(merged.items(), key=lambda kv: -kv[1]['score'])[:limit]:
             role, text = con.execute('SELECT role, text FROM chunk WHERE id=?', (item['cid'],)).fetchone()
             title, path, mtime = con.execute('SELECT title, path, mtime FROM sess WHERE sid=?', (sid,)).fetchone()
             out.append({'sid': sid, 'role': role, 'text': text, 'how': '+'.join(item['how']), 'title': title,
                         'path': path, 'mtime': mtime})
+            if 'cosine' in item:
+                out[-1]['cosine'] = item['cosine']
         return out, warning
     finally:
         con.close()
@@ -894,8 +899,11 @@ def main(argv=None):
                 print('warning: ' + warning, file=sys.stderr)
             for hit in hits:
                 gone = '' if Path(hit['path']).is_file() else '  [transcript gone, text kept here]'
+                how = hit['how']
+                if 'cosine' in hit:
+                    how += ' (cosine %.3f)' % hit['cosine']
                 print('%s  %s ago  by %s  %s%s\n    %s: %s\n    %s' % (
-                    code_of(hit['sid']), ago(hit['mtime']), hit['how'], hit['title'][:60], gone,
+                    code_of(hit['sid']), ago(hit['mtime']), how, hit['title'][:60], gone,
                     hit['role'], re.sub(r'\s+', ' ', hit['text'])[:200], hit['path']))
             if not hits:
                 print('nothing found')

@@ -23,12 +23,17 @@ python3 coldsess.py search -n 1 plants stretch towards sunlight
 
 ```
 index: 4 sessions, 0 new or changed, 13 new vectors
-51801  55d ago  by meaning  My tomato seedlings look tall and thin, how do I keep them s
+51801  55d ago  by meaning (cosine <score>)  My tomato seedlings look tall and thin, how do I keep them s
     human: My tomato seedlings look tall and thin, how do I keep them short?
     /tmp/cs-demo/demo/claude/c71d9e34-0b6f-4e2d-8f13-6a2b4c8d9e03.jsonl
 ```
 
 `by words+meaning` means both ways found the session. Continue it with `resume 51801`.
+
+The `<score>` placeholder represents the cosine similarity printed to three decimal places. It is
+the best semantic passage score in that session, from −1 (opposite) to 1 (most similar).
+A result found by both words and meaning also shows this score, even when its displayed passage
+was selected by the word search. Word-only results do not show a cosine.
 
 ## Bring your own embedding model
 
@@ -60,7 +65,7 @@ One Mac Studio M4, words only:
 
 ## Limits
 
-- With meaning search on, the list is always filled up to `-n`, even when nothing fits. The first results matter, the tail does not.
+- With meaning search on, the list is still filled up to `-n` when enough sessions are indexed, even when nothing fits. Compare the displayed cosine scores to judge the tail. What counts as a strong match depends on your embedding model; there is no fixed cutoff.
 - Every query starts the embedding command again, so it includes loading the model.
 - All vectors are compared one by one in plain Python. This is fine for thousands of rows and slow for hundreds of thousands.
 - Word search cuts long words to catch other forms. It is crude and does not know grammar.

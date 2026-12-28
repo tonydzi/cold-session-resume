@@ -477,6 +477,27 @@ class Searching(Base):
         self.run_cli('index')
         hits, warning = cs.search('vegetable')
         self.assertEqual((hits[0]['sid'], hits[0]['how'], warning), (demo.GARDEN, 'meaning', ''))
+        self.assertGreater(hits[0]['cosine'], 0.99)
+        self.assertLess(hits[-1]['cosine'], 0.7)
+        code, output, err = self.run_cli('search', 'vegetable')
+        self.assertEqual((code, err), (0, ''))
+        for hit, line in zip(hits, [line for line in output.splitlines() if 'by meaning' in line]):
+            self.assertIn('by meaning (cosine %.3f)' % hit['cosine'], line)
+        self.assertEqual(output.count('by meaning (cosine '), len(hits))
+
+    def test_cosine_is_shown_only_for_semantic_matches(self):
+        """Red = a word-only search pretends to have a similarity, or a fused hit loses it."""
+        self.run_cli('index')
+        code, out, err = self.run_cli('search', 'tomato')
+        self.assertEqual((code, err), (0, ''))
+        self.assertIn('by words ', out)
+        self.assertNotIn('cosine', out)
+        os.environ['COLDSESS_EMBED_CMD'] = self.script('embed.py', FAKE_EMBED)
+        self.run_cli('index')
+        hits, warning = cs.search('tomato')
+        self.assertEqual((hits[0]['sid'], hits[0]['how'], warning), (demo.GARDEN, 'words+meaning', ''))
+        self.assertGreater(hits[0]['cosine'], 0.99)
+        self.assertIn('by words+meaning (cosine %.3f)' % hits[0]['cosine'], self.run_cli('search', 'tomato')[1])
 
     def test_bad_embedding_answers_are_errors(self):
         """Red = broken vectors give confident nonsense."""
