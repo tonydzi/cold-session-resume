@@ -110,6 +110,25 @@ class Reading(Base):
             self.assertIn('`%s`' % path, brief)
         self.assertNotIn('TOOL_NOISE', brief)
 
+    def test_gemini_chat_is_listed_and_cleaned_without_tool_output(self):
+        """Red = Gemini CLI chats are ignored or their tool logs leak into clean output."""
+        gemini_root = self.tmp / '.gemini' / 'tmp'
+        gemini_root.mkdir(parents=True)
+        self.assertIn(('gemini', gemini_root), cs.roots())
+        code, listed, _ = self.run_cli('list')
+        self.assertEqual(code, 0)
+        self.assertIn(cs.code_of(demo.GEMINI), listed)
+        self.assertIn('weekly rainfall summary', listed)
+        code, cleaned, _ = self.run_cli('clean', demo.GEMINI)
+        self.assertEqual(code, 0)
+        self.assertIn('Add a weekly rainfall summary', cleaned)
+        self.assertIn('weekly_rainfall()', cleaned)
+        self.assertNotIn('LOG-LINE', cleaned)
+        self.assertNotIn('PRIVATE-THOUGHT', cleaned)
+        data = cs.read(self.paths[demo.GEMINI])
+        self.assertEqual(data['cwd'], '/work/weather')
+        self.assertEqual(data['files'], ['/work/weather/report.py'])
+
     def test_words_after_a_slash_command_are_kept(self):
         """Red = '/fix the login test' leaves no trace of the request."""
         self.assertEqual(cs.human_words('<command-name>/fix</command-name><command-args>the login test</command-args>'), 'the login test')
@@ -169,7 +188,7 @@ class Finding(Base):
     def test_ambiguous_and_unknown_names_are_errors(self):
         """Red = the tool silently continues the wrong session."""
         with mock.patch.object(cs, 'code_of', return_value='55555'):
-            self.assertRaisesRegex(cs.ColdsessError, 'matches 4 sessions', cs.resolve, '55555')
+            self.assertRaisesRegex(cs.ColdsessError, 'matches 5 sessions', cs.resolve, '55555')
         self.assertEqual(self.run_cli('brief', 'nope')[0], 1)
         self.assertEqual(self.run_cli('brief', '')[0], 1)
 
@@ -353,13 +372,13 @@ class Sweeping(Base):
     def test_only_quiet_sessions_and_only_once(self):
         """Red = running sessions are briefed, or every run repeats all the work."""
         os.utime(self.paths[demo.MAIL])
-        self.assertIn('3 done, 0 failed', self.run_cli('sweep')[1])
+        self.assertIn('4 done, 0 failed', self.run_cli('sweep')[1])
         self.assertFalse((cs.folder_of(demo.MAIL) / 'brief.md').exists())
         self.assertIn('0 done, 0 failed', self.run_cli('sweep')[1])
 
     def test_upgrade_is_opt_in_and_dry_run_calls_no_model(self):
         """Red = a plain brief costs money by default, cannot be upgraded, or is upgraded twice."""
-        self.assertIn('4 done, 0 failed', self.run_cli('sweep')[1])
+        self.assertIn('5 done, 0 failed', self.run_cli('sweep')[1])
         self.assertIn('0 planned, 0 failed', self.run_cli('sweep', '--upgrade', '--dry-run')[1])
         os.environ['COLDSESS_LLM_CMD'] = 'fake-model-command'
         with mock.patch.object(cs, 'summarize', return_value='## Goal\nSynthetic model brief') as model:
@@ -367,21 +386,21 @@ class Sweeping(Base):
             self.assertIn('0 done, 0 failed', self.run_cli('sweep', '--upgrade', '--no-llm')[1])
             code, plan, _ = self.run_cli('sweep', '--upgrade', '--dry-run')
             self.assertEqual(code, 0)
-            self.assertEqual(plan.count('would upgrade'), 4)
-            self.assertIn('4 planned, 0 failed', plan)
+            self.assertEqual(plan.count('would upgrade'), 5)
+            self.assertIn('5 planned, 0 failed', plan)
             model.assert_not_called()
             self.assertIn('1 done, 0 failed', self.run_cli('sweep', '--upgrade', '--limit', '1')[1])
             self.assertEqual(model.call_count, 1)
-            self.assertIn('3 done, 0 failed', self.run_cli('sweep', '--upgrade')[1])
-            self.assertEqual(model.call_count, 4)
+            self.assertIn('4 done, 0 failed', self.run_cli('sweep', '--upgrade')[1])
+            self.assertEqual(model.call_count, 5)
             self.assertIn('0 done, 0 failed', self.run_cli('sweep', '--upgrade')[1])
-            self.assertEqual(model.call_count, 4)
+            self.assertEqual(model.call_count, 5)
         for sid in self.paths:
             self.assertEqual(cs.load_json(cs.folder_of(sid) / 'meta.json')['by'], 'model')
 
     def test_upgrade_needs_known_plain_metadata(self):
         """Red = a missing or unreadable note causes a paid upgrade without knowing who wrote the brief."""
-        self.assertIn('4 done, 0 failed', self.run_cli('sweep')[1])
+        self.assertIn('5 done, 0 failed', self.run_cli('sweep')[1])
         missing = cs.folder_of(demo.SHOP) / 'meta.json'
         missing.unlink()
         unreadable = cs.folder_of(demo.MAIL) / 'meta.json'
@@ -397,8 +416,8 @@ class Sweeping(Base):
                 mock.patch.object(cs, 'summarize', return_value='Synthetic model brief') as model:
             code, out, _ = self.run_cli('sweep', '--upgrade')
             self.assertEqual(code, 1)
-            self.assertIn('2 done, 1 failed', out)
-            self.assertEqual(model.call_count, 2)
+            self.assertIn('3 done, 1 failed', out)
+            self.assertEqual(model.call_count, 3)
         self.assertFalse(missing.exists())
         self.assertEqual(cs.load_json(unreadable)['by'], 'plain')
 
@@ -406,7 +425,7 @@ class Sweeping(Base):
         """Red = two machines do the same session, or nobody does it."""
         plans = [self.run_cli('sweep', '--dry-run', '--share', '%d/3' % i)[1] for i in (1, 2, 3)]
         lines = [line for plan in plans for line in plan.splitlines() if line.startswith('would')]
-        self.assertEqual((len(lines), len(set(lines))), (4, 4))
+        self.assertEqual((len(lines), len(set(lines))), (5, 5))
         self.assertEqual(self.run_cli('sweep', '--share', '4/3')[0], 1)
 
     def test_keys_in_error_text_are_masked(self):
@@ -433,7 +452,7 @@ class Sweeping(Base):
         os.utime(self.paths[demo.SHOP], (1, 1))
         with mock.patch.object(cs, 'write_atomic', write):
             _, out, err = self.run_cli('sweep')
-        self.assertIn('3 done, 0 failed', out)
+        self.assertIn('4 done, 0 failed', out)
         self.assertIn('will be tried again', err)
 
     def test_garbage_in_any_field_never_stops_reading(self):
@@ -462,7 +481,7 @@ class Sweeping(Base):
         """Red = a transcript cut to half a line is written off as empty, and the sweep reports 0 failed."""
         self.paths[demo.SHOP].write_text('{')
         os.utime(self.paths[demo.SHOP], (1, 1))
-        self.assertIn('3 done, 1 failed', self.run_cli('sweep')[1])
+        self.assertIn('4 done, 1 failed', self.run_cli('sweep')[1])
 
     def test_failed_start_keeps_the_receipt_of_a_parallel_start(self):
         """Red = our start failed while another one worked, and we erase the trace of the other one."""
@@ -511,7 +530,7 @@ class Sweeping(Base):
                 raise PermissionError('no access')
             return real(path)
         with mock.patch.object(cs, 'load_json', load):
-            self.assertIn('3 done, 1 failed', self.run_cli('sweep')[1])
+            self.assertIn('4 done, 1 failed', self.run_cli('sweep')[1])
 
     def test_unwritable_session_does_not_stop_the_others(self):
         """Red = one folder with wrong permissions blocks the whole sweep."""
@@ -522,13 +541,13 @@ class Sweeping(Base):
                 raise PermissionError('denied')
             real(path, text)
         with mock.patch.object(cs, 'write_atomic', deny):
-            self.assertIn('3 done, 1 failed', self.run_cli('sweep')[1])
+            self.assertIn('4 done, 1 failed', self.run_cli('sweep')[1])
 
     def test_broken_session_is_left_alone_after_three_tries(self):
         """Red = one bad session blocks the queue forever."""
         os.environ['COLDSESS_LLM_CMD'] = self.script('bad.py', 'print("cut off")')
         for _ in range(3):
-            self.assertIn('4 failed', self.run_cli('sweep')[1])
+            self.assertIn('5 failed', self.run_cli('sweep')[1])
         self.assertIn('0 done, 0 failed', self.run_cli('sweep')[1])
 
 

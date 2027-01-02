@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """coldsess.py: continue an old, heavy coding-agent session from a short brief, and search inside old chats.
 
-One file, Python 3.9+, no required third-party libraries. Reads Claude Code and Codex transcripts, never changes them.
+One file, Python 3.9+, no required third-party libraries. Reads Claude Code, Codex and Gemini CLI transcripts, never changes them.
 
   python3 coldsess.py list                     # sessions on this machine: code, age, size, last context
   python3 coldsess.py clean  <session>         # the conversation without tool logs
@@ -13,7 +13,7 @@ One file, Python 3.9+, no required third-party libraries. Reads Claude Code and 
   python3 coldsess.py related <session>        # other sessions that touched the same rare files
   python3 coldsess.py forget <session>         # delete what this tool stored about a session
 
-<session> is a 5-digit code from `list`, a session id, the start of one, or a path to a .jsonl file.
+<session> is a 5-digit code from `list`, a session id, the start of one, or a path to a .jsonl or .json file.
 
 Settings (environment):
   COLDSESS_HOME       where briefs and the index live   (default ~/.coldsess)
@@ -34,6 +34,7 @@ import re
 import shlex
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 import time
@@ -116,7 +117,8 @@ def roots():
     """[(agent, folder)] that exist. Extra folders are 'auto': the agent is recognized from the file name."""
     found = [('claude', Path.home() / '.claude' / 'projects'),
              ('codex', Path.home() / '.codex' / 'sessions'),
-             ('codex', Path.home() / '.codex' / 'archived_sessions')]
+             ('codex', Path.home() / '.codex' / 'archived_sessions'),
+             ('gemini', Path.home() / '.gemini' / 'tmp')]
     found += [('auto', Path(p).expanduser()) for p in os.environ.get('COLDSESS_ROOTS', '').split(os.pathsep) if p.strip()]
     return [(agent, path) for agent, path in found if path.is_dir()]
 
@@ -139,11 +141,16 @@ def sessions():
     # Our own `claude -p` calls run in home() and leave transcripts there. They are not the person's sessions.
     own = re.sub(r'[^A-Za-z0-9]', '-', str(home()))
     for agent, root in roots():
-        for path in root.rglob('*.jsonl'):
+        for path in root.rglob('*'):
+            suffix = path.suffix.lower()
+            if suffix != '.jsonl' and not (suffix == '.json' and (agent == 'gemini' or 'chat' in str(path).lower())):
+                continue
             if 'subagents' in path.parts or path.name.startswith('agent-') or path.parent.name == own:
                 continue
             try:
                 st = path.stat()
+                if not stat.S_ISREG(st.st_mode):
+                    continue
             except FileNotFoundError:                                         # vanished while we were listing
                 continue
             except OSError as exc:
@@ -158,7 +165,7 @@ def sessions():
 def resolve(ref):
     """Turn what the person typed into exactly one session, or explain why that is impossible."""
     path = Path(ref).expanduser()
-    if path.suffix == '.jsonl' and path.is_file():
+    if path.suffix.lower() in ('.jsonl', '.json') and path.is_file():
         st = path.stat()
         return {'sid': session_id(path), 'path': path, 'agent': 'auto', 'mtime': st.st_mtime, 'size': st.st_size}
     want = ref.lower()
@@ -188,8 +195,13 @@ def _blocks(content):
         return [content]
     if not isinstance(content, list):
         return []
-    return [c['text'] for c in content if isinstance(c, dict) and isinstance(c.get('text'), str)
-            and c.get('type') in ('text', 'input_text', 'output_text')]
+    out = []
+    for c in content:
+        if isinstance(c, str):
+            out.append(c)
+        elif isinstance(c, dict) and isinstance(c.get('text'), str) and c.get('type') in (None, 'text', 'input_text', 'output_text'):
+            out.append(c['text'])
+    return out
 
 
 def human_words(block):
@@ -231,15 +243,29 @@ def read(path):
     in the same message, so dropping the whole message would lose the request.
     """
     turns, files, cwd, context, bad = [], {}, '', 0, 0
-    with open(path, encoding='utf-8', errors='replace') as fh:
-        for line in fh:
-            if not line.strip():
-                continue
-            try:
-                row = json.loads(line)
-            except ValueError:                       # a crash can leave half a line at the end
-                bad += 1
-                continue
+    if Path(path).suffix.lower() == '.json':
+        try:
+            data = json.loads(Path(path).read_text(encoding='utf-8-sig', errors='replace'))
+        except ValueError:
+            return {'turns': [], 'cwd': '', 'files': [], 'context': 0, 'bad_lines': 1}
+        if isinstance(data, dict):
+            cwd = data.get('cwd') or ''
+            raw_rows = data.get('messages') if isinstance(data.get('messages'), list) else []
+        elif isinstance(data, list):
+            raw_rows = data
+        else:
+            raw_rows = []
+    else:
+        raw_rows = []
+        with open(path, encoding='utf-8-sig', errors='replace') as fh:
+            for line in fh:
+                if not line.strip():
+                    continue
+                try:
+                    raw_rows.append(json.loads(line))
+                except ValueError:                   # a crash can leave half a line at the end
+                    bad += 1
+    for row in raw_rows:
             if not isinstance(row, dict):
                 continue
             kind, role, content = row.get('type'), '', None
@@ -273,6 +299,16 @@ def read(path):
                         if isinstance(args, dict) and isinstance(args.get('file_path'), str):
                             files.pop(args['file_path'], None)                   # re-insert: last touched goes last
                             files[args['file_path']] = True
+                elif kind in ('user', 'gemini', 'model') and 'content' in row:   # Gemini CLI
+                    role = 'user' if kind == 'user' else 'assistant'
+                    content = row.get('content')
+                    for call in row.get('toolCalls') if isinstance(row.get('toolCalls'), list) else []:
+                        args = call.get('args') if isinstance(call, dict) else None
+                        if isinstance(args, dict):
+                            file_path = args.get('file_path') or args.get('absolute_path') or args.get('path')
+                            if isinstance(file_path, str):
+                                files.pop(file_path, None)
+                                files[file_path] = True
             except (AttributeError, TypeError):      # a record of an unknown shape: count it and go on
                 bad += 1
                 continue

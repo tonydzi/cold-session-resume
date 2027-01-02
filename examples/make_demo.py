@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Write four invented sessions into a folder, so you can try every command without touching your own chats.
+"""Write five invented sessions into a folder, so you can try every command without touching your own chats.
 
   python3 examples/make_demo.py demo
   export COLDSESS_ROOTS="$PWD/demo" COLDSESS_HOME="$PWD/demo-state"
@@ -16,6 +16,7 @@ SHOP = '3f0c1a52-7d1e-4c0b-9a51-0d6f2b7c1a01'      # payment bug in an invented 
 MAIL = '8b2e6d10-52aa-4f6e-b0c7-1c9d3e5f7a02'      # receipts by email, shares src/refund.py with SHOP
 GARDEN = 'c71d9e34-0b6f-4e2d-8f13-6a2b4c8d9e03'    # unrelated topic
 CODEX = '019a7c55-1111-7222-8333-944455566604'     # a Codex session
+GEMINI = '7e3f1a24-8888-4ccc-9ddd-112233445566'    # a Gemini CLI session
 
 
 def claude(cwd, *turns):
@@ -51,6 +52,24 @@ def codex(cwd, *turns):
     return rows
 
 
+def gemini(cwd, *turns):
+    """Gemini CLI JSON format: messages list with optional thoughts and toolCalls."""
+    messages = []
+    for turn in turns:
+        if turn[0] == 'tool':
+            messages.append({
+                'type': 'gemini',
+                'content': '',
+                'thoughts': [{'subject': 'thinking', 'description': 'PRIVATE-THOUGHT'}],
+                'toolCalls': [{'name': 'read_file', 'args': {'file_path': turn[1]}, 'result': turn[2]}],
+            })
+        elif turn[0] == 'user':
+            messages.append({'type': 'user', 'content': [{'text': turn[1]}]})
+        else:
+            messages.append({'type': 'gemini', 'content': turn[1]})
+    return {'sessionId': GEMINI, 'cwd': cwd, 'messages': messages}
+
+
 def build(folder):
     """Create the files and return {session id: path}."""
     folder = Path(folder)
@@ -80,12 +99,20 @@ def build(folder):
             '/work/backup',
             ('user', 'Write a script that copies my photos to the external disk every night.'),
             ('assistant', 'Done: backup.sh copies new files only and prints a count.'))),
+        'gemini/chats/session-2026-01-08T10-00-00-%s.json' % GEMINI: (40, gemini(
+            '/work/weather',
+            ('user', 'Add a weekly rainfall summary to the weather report script.'),
+            ('tool', '/work/weather/report.py', log),
+            ('assistant', 'Added weekly_rainfall() in report.py and verified it prints millimeter totals.'))),
     }
     out = {}
     for name, (days, rows) in data.items():
         path = folder / name
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows) + '\n', encoding='utf-8')
+        if path.suffix == '.json':
+            path.write_text(json.dumps(rows, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+        else:
+            path.write_text('\n'.join(json.dumps(r, ensure_ascii=False) for r in rows) + '\n', encoding='utf-8')
         when = time.time() - days * 86400
         os.utime(path, (when, when))
         out[path.stem[-36:]] = path
