@@ -437,7 +437,7 @@ class Sweeping(Base):
         self.assertIn('will be tried again', err)
 
     def test_garbage_in_any_field_never_stops_reading(self):
-        """Red = one record of an unknown shape ends `list`, `sweep` or `index` for every session."""
+        """Red = `read` crashes on a record of an unknown shape. It checks only that reading goes on, not what is kept."""
         def places(node):
             for key in list(node.keys() if isinstance(node, dict) else range(len(node))):
                 yield node, key
@@ -558,7 +558,7 @@ class Searching(Base):
         self.assertEqual(output.count('by meaning (cosine '), len(hits))
 
     def test_numpy_meaning_ranks_like_plain_python(self):
-        """Red = optional numpy is not used or changes ranking, ties or cutoff."""
+        """Red = optional numpy is not used or changes ranking or ties."""
         try:
             import numpy as np
         except ImportError:
@@ -581,7 +581,7 @@ class Searching(Base):
                 with mock.patch.object(np, 'einsum', wraps=np.einsum) as mul:
                     fast = cs._by_meaning(con, 'query', 1)
                     self.assertGreater(mul.call_count, 1)
-                self.assertEqual(len(plain), 500)
+                self.assertEqual(len(plain), 1300)            # no cut here: it would hide short chats behind a long one
                 self.assertEqual([(sid, cid) for sid, cid, _ in fast],
                                  [(sid, cid) for sid, cid, _ in plain])
                 for (_, _, a), (_, _, b) in zip(fast, plain):

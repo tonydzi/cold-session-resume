@@ -37,6 +37,7 @@ The share is computed from the session id, so each session belongs to exactly on
 ## How it works
 
 - A session with a brief newer than its last record is skipped, except for a plain brief when `--upgrade` is enabled and a model is configured.
+- If a transcript was damaged or cut after its brief was made, the next brief is made from what is left. Older passages stay only in the search index.
 - A session that fails three times is left alone until it changes. One broken session cannot block the rest.
 - The exit code is 1 when something failed, so your scheduler notices.
 

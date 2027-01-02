@@ -48,7 +48,7 @@ Without a model (`--no-llm`, or no `COLDSESS_LLM_CMD`) the page has the first re
 
 1. **Clean.** Only what the human typed and what the agent answered stays. Tool calls, tool output, hidden reasoning and inserted system text are removed. `clean <session>` shows exactly what a model would get.
 2. **Summarize.** A long conversation is split at message borders. The model takes notes on every part, then writes the page from the notes. If one part fails, there is no brief. You never get a page that hides an unread part.
-3. **Check.** Each rule the human set must be quoted. The tool looks for every quote in the conversation. A quote that is not there word for word gets the mark `[not found word for word]`.
+3. **Check.** Each rule the human set must be quoted. The tool looks for every line that starts with `>` in the conversation. A line that is not there word for word, or that says more after the closing quote mark, gets the mark `[not found word for word]`.
 4. **Save.** The page replaces the old one only when everything above worked.
 
 A model answer without the last line `STATUS: COMPLETE` is treated as cut off and thrown away.

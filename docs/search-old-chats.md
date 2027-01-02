@@ -51,6 +51,7 @@ on stdin and prints one list of numbers per text on stdout: `[[0.1, 0.2], [0.3, 
 - Words are ranked with BM25, meaning with cosine similarity. The two orders are merged by position (reciprocal rank fusion), because their scores cannot be added.
 - Each session appears once, with its best passage.
 - **Deleted transcripts stay searchable.** Agents may clean up old transcripts. The text is kept in the index, and the result says `[transcript gone, text kept here]`.
+- **A damaged, emptied or shorter transcript does not erase its text.** `index` keeps the older passages next to whatever is still readable and names the file. When the file is whole again and not shorter, the next `index` replaces them.
 - If you change the embedding command, all vectors are built again, because vectors of two models cannot be compared.
 
 ## Measured

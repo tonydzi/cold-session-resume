@@ -52,11 +52,18 @@ SECRET_RE = re.compile(
     r'(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}'
     r'|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}'
     r'|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z))', re.S)
-LABELLED_SECRET_RE = re.compile(r'(?i)\b((?:password|passwd|api[_-]?key|secret|token)["\']?\s*[:=]\s*)(?:"[^"\n]{4,}"|\'[^\'\n]{4,}\'|[^\s"\']{8,})')
+# A name such as DB_PASSWORD, api_key or SecretAccessKey, then : or =, then the value on the same line, also inside escaped JSON.
+# An unquoted value may be short only after "password": "token: yes" is normal prose.
+LABEL = (r'((?i:%s)(?:[_-][A-Za-z0-9]{1,16}|[A-Z][a-z0-9]{1,16}){0,3}\\*["\']?[ \t]*[:=][ \t]*)'
+         r'(?:\\*"[^"\n]+"?|\\*\'[^\'\n]+\'?|[^\s"\'\\][^\s"]{%d,})')
+MASKS = [(SECRET_RE, '[secret]'), (re.compile(LABEL % ('passw(?:or)?d', 0)), r'\1[secret]'),
+         (re.compile(LABEL % ('api[_-]?key|secret|token', 7)), r'\1[secret]')]
 # Text the agent program injects into the "user" role. It is not something the human typed.
 INJECTED_RE = re.compile(
     r'<(system-reminder|command-name|command-message|local-command-\w+|environment_context|user_instructions'
-    r'|INSTRUCTIONS|task-notification|turn_aborted|permissions)\b[^>]*>.*?(?:</\1[^>]*>|\Z)', re.S)
+    r'|INSTRUCTIONS|task-notification|turn_aborted|permissions)\b[^>]*>.*?</\1[^>]*>', re.S)
+# The same with its end cut off. Only at the start of a block and only names no person would type there, unlike <permissions>.
+INJECTED_CUT_RE = re.compile(r'<(?:system-reminder|local-command-\w+|environment_context|user_instructions|task-notification|turn_aborted)>')
 NOISE = ('# AGENTS.md instructions', 'Caveat: The messages below', '[Request interrupted')
 
 BRIEF_PROMPT = """Below is a cleaned conversation between a human and a coding agent (tool logs removed).
@@ -84,6 +91,7 @@ End with the separate last line %s
 
 === PART {i} OF {n} ===
 """ % DONE_LINE
+OWN_PROMPT_RE = re.compile(r'Below is (?:a cleaned|part \d+ of \d+ of a) conversation between a human and a coding agent')
 
 
 class ColdsessError(Exception):
@@ -166,8 +174,12 @@ def resolve(ref):
 # ---------- reading a transcript ----------
 
 def redact(text):
-    """Mask well-known key formats. This is a safety net, not a guarantee: a bare password has no format."""
-    return LABELLED_SECRET_RE.sub(r'\1[secret]', SECRET_RE.sub('[secret]', text))
+    """Mask well-known key formats. This is a safety net, not a guarantee: a bare password has no format.
+    Half an emoji, left by a program that cut text, becomes `?`: it cannot be saved as UTF-8 and would stop every later session."""
+    text = text.encode('utf-8', 'replace').decode('utf-8')
+    for pattern, mask in MASKS:
+        text = pattern.sub(mask, text)
+    return text
 
 
 def _blocks(content):
@@ -184,7 +196,7 @@ def human_words(block):
     """What the person typed in one text block, or ''. Words after a slash command are kept:
     `/fix the login test` arrives as tags, and the request is inside <command-args>."""
     text = INJECTED_RE.sub('', re.sub(r'<command-args>(.*?)</command-args>', r'\1', block, flags=re.S)).strip()
-    return '' if text.startswith(NOISE) else text
+    return '' if text.startswith(NOISE) or INJECTED_CUT_RE.match(text) else text
 
 
 def _codex_patch_paths(payload):
@@ -273,7 +285,7 @@ def read(path):
             turn = ({'user': 'human', 'assistant': 'agent'}.get(role, role), text)
             if text and (not turns or turns[-1] != turn):                    # streaming repeats records
                 turns.append(turn)
-    if turns and turns[0][1].startswith((BRIEF_PROMPT[:60], 'Below is part ')):
+    if turns and OWN_PROMPT_RE.match(turns[0][1]):
         turns = []                                   # one of our own model calls, not a conversation
     cwd, context = cwd if isinstance(cwd, str) else '', context if isinstance(context, int) else 0
     return {'turns': turns, 'cwd': redact(cwd), 'files': [redact(f) for f in files], 'context': context, 'bad_lines': bad}
@@ -369,9 +381,9 @@ def ask_model(prompt):
     if done.returncode != 0:
         reason = done.stderr.decode('utf-8', 'replace').strip() or answer      # some tools print errors to stdout
         raise ColdsessError('model command exit %d: %s' % (done.returncode, redact(reason)[-300:]))   # mask first: a cut key has no known start
-    if not answer.endswith(DONE_LINE):
+    if answer.rpartition('\n')[2].strip() != DONE_LINE:
         raise ColdsessError('model answer has no final "%s" line, it was probably cut off' % DONE_LINE)
-    body = answer[:-len(DONE_LINE)].strip()
+    body = answer.rpartition('\n')[0].strip()
     if not body:
         raise ColdsessError('model returned an empty answer')
     return body
@@ -405,18 +417,22 @@ def summarize(text, ask=ask_model):
 
 
 def check_quotes(brief, source):
-    """Mark every > "quote" that is not in the conversation word for word. Models like to improve quotes."""
+    """Mark every `>` line that is not in the conversation word for word. Models like to improve quotes.
+    Only punctuation may follow the closing quote mark: an order added after a true quote is not a quote. A quote over two lines is checked line by line."""
     flat = re.sub(r'\s+', ' ', source)
     bad = 0
 
     def judge(match):
         nonlocal bad
-        if re.sub(r'\s+', ' ', match.group(1)).strip() in flat:
+        line = match.group(1).strip()
+        quoted = re.match(r'["\u201c\u00ab](.+)["\u201d\u00bb][\s.,;:!?)]*$', line)
+        words = quoted.group(1) if quoted else line.strip('"\u201c\u201d\u00ab\u00bb')
+        if re.sub(r'\s+', ' ', words).strip() in flat:
             return match.group(0)
         bad += 1
         return match.group(0) + '  [not found word for word]'
 
-    return re.sub(r'(?m)^[ \t]*(?:[-*] )?>[ \t]*["\u201c\u00ab](.+)["\u201d\u00bb][ \t]*$', judge, brief), bad
+    return re.sub(r'(?m)^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?>(.*)$', judge, brief), bad
 
 
 def plain_brief(data):
@@ -486,7 +502,7 @@ def make_seed(folder, brief, task=''):
              '4. Do not load the whole old transcript. For an exact detail, search in `%s`.' % (folder / 'clean.md'),
              '5. Say in one line which step you take, then take it.', '', '---', '', brief.strip(), '', '---', '']
     if task:
-        lines += ['The human asks now (this is more important than the old next step):', task]
+        lines += ['The human asks now (this is more important than the old next step):', redact(task)]
     else:
         lines += ['No new task was given: continue with the next step from the brief.']
     return '\n'.join(lines) + '\n'
@@ -581,6 +597,7 @@ def sweep(hours=24.0, limit=10, share='1/1', use_model=True, dry_run=False, upgr
             failed += 1
             continue
         tries = old.get('tries', 0) if old.get('mtime') == sess['mtime'] else 0
+        tries = tries if isinstance(tries, int) else 0           # the note is a file, anyone can edit it
         if tries >= 3:                              # one broken session must not eat every run
             continue
         if dry_run:
@@ -679,19 +696,26 @@ def index():
                     print('skip %s: %s' % (sess['path'], exc), file=sys.stderr)
                     skipped += 1
                     continue
+                rows = [(role, piece) for role, text in data['turns'] for piece in pieces(text)]
+                title = next((t for r, t in data['turns'] if r == 'human'), '').split('\n')[0][:100]
+                names = {re.split(r'[/\\]', n)[-1].lower()
+                         for n in [*data['files'], *(n for _, text in data['turns'] for n in FILE_RE.findall(text))]}
+                if data['bad_lines'] or not rows or sess['size'] < known.get(sid, (0, 0))[1]:     # a damaged or shorter file must not erase the only copy
+                    fresh = set(rows)
+                    lost = [row for row in con.execute('SELECT role, text FROM chunk WHERE sid=? ORDER BY id', (sid,)) if row not in fresh]
+                    if lost:
+                        rows = lost + rows
+                        title = con.execute('SELECT title FROM sess WHERE sid=?', (sid,)).fetchone()[0]
+                        names.update(n for n, in con.execute('SELECT name FROM file WHERE sid=?', (sid,)))
+                        print('damaged or shorter %s: %d older passage(s) stay searchable' % (sess['path'], len(lost)), file=sys.stderr)
                 with con:                                    # one session = one transaction
                     drop(con, sid)
-                    title = next((t for r, t in data['turns'] if r == 'human'), '').split('\n')[0][:100]
                     con.execute('INSERT INTO sess VALUES(?,?,?,?,?,?)', (
                         sid, str(sess['path']), sess['mtime'], sess['size'], title, data['cwd']))
-                    names = set(data['files'])
-                    for role, text in data['turns']:
-                        names.update(FILE_RE.findall(text))
-                        for piece in pieces(text):
-                            cur = con.execute('INSERT INTO chunk(sid, role, text) VALUES(?,?,?)', (sid, role, piece))
-                            con.execute('INSERT INTO fts(rowid, text) VALUES(?,?)', (cur.lastrowid, piece))
-                    con.executemany('INSERT OR IGNORE INTO file VALUES(?,?)',
-                                    [(sid, re.split(r'[/\\]', n)[-1].lower()) for n in names])
+                    for role, piece in rows:
+                        cur = con.execute('INSERT INTO chunk(sid, role, text) VALUES(?,?,?)', (sid, role, piece))
+                        con.execute('INSERT INTO fts(rowid, text) VALUES(?,?)', (cur.lastrowid, piece))
+                    con.executemany('INSERT OR IGNORE INTO file VALUES(?,?)', [(sid, n) for n in names])
                 changed += 1
             vectors = _index_vectors(con)
             total = con.execute('SELECT COUNT(*) FROM sess').fetchone()[0]
@@ -738,22 +762,22 @@ def fts_query(text):
 def _by_meaning(con, query, cutoff):
     """[(sid, chunk id, cosine)] closest to the question first. Vectors have length 1."""
     target, scored = embed([query], 'query')[0], []
-    rows = con.execute('SELECT c.sid, c.id, c.vec FROM chunk c JOIN sess s ON s.sid=c.sid '
+    rows = con.execute('SELECT c.sid, c.id, CAST(c.vec AS BLOB) FROM chunk c JOIN sess s ON s.sid=c.sid '
                        'WHERE c.vec IS NOT NULL AND s.mtime<=?', (cutoff,))
     try:
         import numpy as np
     except ImportError:                                     # no required third-party library
         np = None
+    nbytes = len(target) * target.itemsize
     if np is None:
         for sid, cid, blob in rows:
+            if len(blob) != nbytes:                         # before frombytes: it raises its own error on a broken row
+                raise ColdsessError('vector length changed, delete index.db and index again')
             vec = array.array('f')
             vec.frombytes(blob)
-            if len(vec) != len(target):
-                raise ColdsessError('vector length changed, delete index.db and index again')
             scored.append((sum(map(float.__mul__, vec, target)), sid, cid))
     else:
         query_vector = np.asarray(target, dtype=np.float64)
-        nbytes = len(target) * target.itemsize
         while batch := rows.fetchmany(1024):                # bound temporary matrix memory
             if any(len(blob) != nbytes for _, _, blob in batch):
                 raise ColdsessError('vector length changed, delete index.db and index again')
@@ -762,7 +786,7 @@ def _by_meaning(con, query, cutoff):
             scores = np.einsum('ij,j->i', matrix, query_vector, dtype=np.float64)
             scored.extend((float(score), sid, cid) for score, (sid, cid, _) in zip(scores, batch))
     scored.sort(reverse=True)
-    return [(sid, cid, score) for score, sid, cid in scored[:500]]
+    return [(sid, cid, score) for score, sid, cid in scored]
 
 
 def search(query, limit=5, older_than=0.0):
@@ -774,6 +798,7 @@ def search(query, limit=5, older_than=0.0):
     """
     if not (home() / 'index.db').is_file():
         raise ColdsessError('no index yet, run: coldsess.py index')
+    query = redact(query)                                    # the embedding command may send it to a server
     con = connect()
     try:
         cutoff = time.time() - older_than * 86400
@@ -782,7 +807,7 @@ def search(query, limit=5, older_than=0.0):
         if words:
             lanes.append(('words', con.execute(
                 'SELECT c.sid, c.id, NULL FROM fts JOIN chunk c ON c.id=fts.rowid JOIN sess s ON s.sid=c.sid '
-                'WHERE fts MATCH ? AND s.mtime<=? ORDER BY bm25(fts) LIMIT 500', (words, cutoff)).fetchall()))
+                'WHERE fts MATCH ? AND s.mtime<=? ORDER BY bm25(fts)', (words, cutoff)).fetchall()))
         if os.environ.get('COLDSESS_EMBED_CMD', '').strip():
             stored = con.execute("SELECT value FROM meta WHERE key='embed_cmd'").fetchone()
             if not stored or stored[0] != os.environ['COLDSESS_EMBED_CMD'].strip():
@@ -798,7 +823,7 @@ def search(query, limit=5, older_than=0.0):
         merged = {}
         for name, rows in lanes:
             seen = {}
-            for sid, cid, cosine in rows:                    # first row of a session is its best one
+            for sid, cid, cosine in rows:                    # first row of a session is its best one; no row limit, or one long chat would take every place
                 seen.setdefault(sid, (cid, cosine))
             for rank, (sid, (cid, cosine)) in enumerate(seen.items(), 1):
                 item = merged.setdefault(sid, {'score': 0.0, 'cid': cid, 'how': []})
