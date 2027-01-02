@@ -224,6 +224,17 @@ class Edges(Base):
         cs.redact('password_' * 20000)
         self.assertLess(time.time() - started, 5)
 
+    def test_task_names_and_code_stay_readable(self):
+        """Red = the mask eats a file name or a line of code, and the next agent cannot find the file."""
+        for text in ('see task-2026-12-26-long-name-here.md', 'ask-the-vault-first-always', 'token = get_token(user)',
+                     'api_key: $SERVICE_API_KEY', 'secret=<your-secret-here>', "token = os.environ['SERVICE_TOKEN']"):
+            self.assertEqual(cs.redact(text), text)
+        key = 'sk' + '-invented0123456789'
+        for before in ('', '"', '=', '/', '_', 'key:'):
+            self.assertNotIn(key, cs.redact(before + key), before)
+        for text in ('token=%s, next', '(token=%s)', '[secret: %s]', '{api_key: %s}', 'token=%s\\n'):
+            self.assertNotIn('abcd1234efgh', cs.redact(text % 'abcd1234efgh'), text)
+
     def test_secret_in_a_task_or_a_question_is_masked(self):
         """Red = a password typed on the command line lands in a file, or goes to the embedding program."""
         line = 'pass' + 'word=fixture123'

@@ -99,7 +99,7 @@ Delete the cloned folder and `~/.coldsess`. Nothing else was changed.
 python3 -m unittest discover -s tests
 ```
 
-107 tests on invented sessions, no network and no model. Each one says what breaks for you if it goes red. They execute every line of `coldsess.py` (the Windows lock is executed on Windows). A script also broke 426 conditions, calls and errors one by one: the tests noticed 375. We read the rest: mostly changes that do not alter the result.
+108 tests on invented sessions, no network and no model. Each one says what breaks for you if it goes red. They execute every line of `coldsess.py` (the Windows lock is executed on Windows). A script also broke 426 conditions, calls and errors one by one: the tests noticed 375. We read the rest: mostly changes that do not alter the result.
 
 ## Contributing
 

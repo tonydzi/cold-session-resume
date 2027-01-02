@@ -48,16 +48,17 @@ LIVE_SECONDS = 300                  # a transcript written to this recently is t
 UUID_RE = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', re.I)
 # File names such as app.py, without folders. The length limit keeps this fast on long unbroken strings. Used to link sessions that worked on the same thing.
 FILE_RE = re.compile(r'(?<![\w.\-])[\w\-][\w.\-]{0,80}\.(?:py|jsx?|tsx?|go|rs|java|rb|sh|ps1|sql|md|json|ya?ml|toml|html|css|c|h|cpp)\b')
-SECRET_RE = re.compile(
-    r'(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}'
+SECRET_RE = re.compile(      # the first check keeps `task-2026-...` and `ask-...` whole: they contain "sk-"
+    r'(?<![A-Za-z0-9])(sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}'
     r'|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{10,}'
     r'|-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z))', re.S)
 # A name such as DB_PASSWORD, api_key or SecretAccessKey, then : or =, then the value on the same line, also inside escaped JSON.
-# An unquoted value may be short only after "password": "token: yes" is normal prose.
+# An unquoted value may be short only after "password": "token: yes" is normal prose. After the other names
+# brackets, `$` and `<` mean code (`token = get_token()`, `api_key: $KEY`), not a value.
 LABEL = (r'((?i:%s)(?:[_-][A-Za-z0-9]{1,16}|[A-Z][a-z0-9]{1,16}){0,3}\\*["\']?[ \t]*[:=][ \t]*)'
-         r'(?:\\*"[^"\n]+"?|\\*\'[^\'\n]+\'?|[^\s"\'\\][^\s"]{%d,})')
-MASKS = [(SECRET_RE, '[secret]'), (re.compile(LABEL % ('passw(?:or)?d', 0)), r'\1[secret]'),
-         (re.compile(LABEL % ('api[_-]?key|secret|token', 7)), r'\1[secret]')]
+         r'(?:\\*"[^"\n]+"?|\\*\'[^\'\n]+\'?|%s)')
+MASKS = [(SECRET_RE, '[secret]'), (re.compile(LABEL % ('passw(?:or)?d', r'[^\s"\'\\][^\s"]*')), r'\1[secret]'),
+         (re.compile(LABEL % ('api[_-]?key|secret|token', r'[^\s"\'\\()\[\]{}$<>]{8,}(?![^\s"\'\\)\]}>])')), r'\1[secret]')]
 # Text the agent program injects into the "user" role. It is not something the human typed.
 INJECTED_RE = re.compile(
     r'<(system-reminder|command-name|command-message|local-command-\w+|environment_context|user_instructions'
